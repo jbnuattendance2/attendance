@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QR 출석 시스템 (학생용)</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.4/html5-qrcode.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; padding: 20px; text-align: center; background-color: #f8f9fa; }
+    .container { max-width: 600px; margin: 0 auto; background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
+    h1 { color: #333; margin-bottom: 20px; }
+    #reader { width: 100%; max-width: 500px; margin: 0 auto; }
+    #result { margin: 20px 0; padding: 15px; border-radius: 5px; display: none; }
+    .success { background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+    .error { background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+    input[type="tel"], input[type="number"] { padding: 10px; width: 80%; max-width: 250px; font-size: 16px; margin-bottom: 10px; border: 1px solid #ccc; border-radius: 4px; }
+    button { background-color: #4CAF50; color: white; padding: 12px 20px; border: none; border-radius: 4px; cursor: pointer; font-size: 16px; font-weight: bold; }
+    button:hover { background-color: #45a049; }
+    button:disabled { background-color: #cccccc; cursor: not-allowed; } 
+    #startCameraBtn { margin: 15px auto; display: none; width: 80%; padding: 15px; background-color: #007bff; border-radius: 8px; font-size: 18px; }
+    #startCameraBtn:hover { background-color: #0069d9; }
+    
+    .manager-btn {
+      position: fixed; bottom: 20px; right: 20px;
+      background-color: rgba(0, 0, 0, 0.2); color: white;
+      border: none; border-radius: 50%; width: 45px; height: 45px;
+      font-size: 20px; cursor: pointer; display: flex;
+      align-items: center; justify-content: center; transition: 0.3s; padding: 0;
+    }
+    .manager-btn:hover { background-color: rgba(0, 0, 0, 0.6); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>📱 출석 스캐너</h1>
+    
+    <div id="userInfo" style="display:none; padding:15px; background:#e2f3ff; border-radius:8px; margin-bottom: 20px;">
+      <p style="margin-top:0;"><strong>등록된 내 번호:</strong> <span id="savedPhoneDisplay" style="font-size: 18px; color: #0056b3;"></span></p>
+      <button onclick="resetPhoneNumber()" style="background-color: #dc3545; padding:8px 15px; font-size:14px;">번호 다시 입력하기</button>
+    </div>
+
+    <div id="captchaContainer" style="display: none; background: #ffeeba; padding: 15px; border-radius: 8px; margin-bottom: 20px;">
+      <p style="color: #856404; font-weight: bold; margin-top: 0;">🔒 보안 인증 (5회 이상 실패)</p>
+      <p style="font-size: 14px; margin-bottom: 10px;">자동화 방지를 위해 아래 수식의 정답을 입력해주세요.</p>
+      <span id="captchaQuestion" style="font-size: 18px; font-weight: bold;"></span> =
+      <input type="number" id="captchaInput" style="width: 60px; padding: 8px; margin-right: 5px;" onkeypress="if(event.keyCode==13) verifyCaptcha()">
+      <button onclick="verifyCaptcha()" style="background-color: #6c757d; padding: 8px 15px; font-size: 14px;">확인</button>
+    </div>
+    
+    <div id="phoneRegistration" style="background:#e9ecef; padding:20px; border-radius:8px; margin-bottom: 20px;">
+      <p>본인의 휴대폰 번호를 먼저 등록해 주세요.</p>
+      <input type="tel" id="phoneInput" placeholder="01012345678 (숫자만)" onkeypress="if(event.keyCode==13) savePhoneNumber()">
+      <br><button id="registerBtn" onclick="savePhoneNumber()">등록하기</button>
+    </div>
+    
+    <button id="startCameraBtn" onclick="initScanner()">📷 출석 카메라 켜기</button>
+    <div id="reader"></div>
+    <div id="result"></div>
+  </div>
+  
+  <button class="manager-btn" onclick="window.location.href='indexmanager.html'" title="관리자">⚙</button>
+  
+  <script>
+    // 🔥 앱스스크립트 '웹 앱 URL' 입력 🔥
+    const GAS_API_URL = "https://script.google.com/macros/s/AKfycbwaW8HCrcs804leBWCcJh_cfo6Myv5wmcGwkgPumc9e9SBIlbU82b510_qsFoiVWMHC_A/exec"; 
+    
+    const PHONE_KEY = 'studentPhoneNumber';
+    const FAIL_KEY = 'registrationFailCount'; 
+    let validPhoneNumbers = [];
+    let captchaAnswer = 0; 
+    let isCaptchaPassed = false;
+  
+    async function apiCall(data) {
+      try {
+        const response = await fetch(GAS_API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(data),
+          redirect: "follow"
+        });
+        return await response.json();
+      } catch (error) { 
+        console.error("Fetch 에러 상세:", error); // 디버깅을 위해 추가
+        throw error; 
+      }
+    }
+  
+    window.onload = async function() {
+      checkSavedPhone();
+      checkFailCount(); 
+      try {
+        const res = await apiCall({ action: "getAllPhones" });
+        if (res.success) validPhoneNumbers = res.phones;
+      } catch (e) { console.log("명단 호출 오류"); }
+    };
+  
+    function checkSavedPhone() {
+      const saved = localStorage.getItem(PHONE_KEY);
+      if (saved) {
+        document.getElementById('userInfo').style.display = 'block';
+        document.getElementById('savedPhoneDisplay').textContent = saved;
+        document.getElementById('phoneRegistration').style.display = 'none';
+        document.getElementById('startCameraBtn').style.display = 'block';
+        document.getElementById('captchaContainer').style.display = 'none'; 
+      } else {
+        document.getElementById('userInfo').style.display = 'none';
+        document.getElementById('phoneRegistration').style.display = 'block';
+        document.getElementById('startCameraBtn').style.display = 'none';
+      }
+    }
+
+    function checkFailCount() {
+      let failCount = parseInt(localStorage.getItem(FAIL_KEY)) || 0;
+      if (failCount >= 5 && !isCaptchaPassed) showCaptcha();
+    }
+
+    function showCaptcha() {
+      document.getElementById('captchaContainer').style.display = 'block';
+      document.getElementById('registerBtn').disabled = true; 
+      
+      let num1 = Math.floor(Math.random() * 9) + 1;
+      let num2 = Math.floor(Math.random() * 9) + 1;
+      captchaAnswer = num1 + num2;
+      document.getElementById('captchaQuestion').textContent = `${num1} + ${num2}`;
+    }
+
+    function verifyCaptcha() {
+      let userAnswer = parseInt(document.getElementById('captchaInput').value);
+      if (userAnswer === captchaAnswer) {
+        alert("인증 완료! 다시 번호를 등록해주세요.");
+        isCaptchaPassed = true; 
+        document.getElementById('captchaContainer').style.display = 'none';
+        document.getElementById('captchaInput').value = '';
+        document.getElementById('registerBtn').disabled = false; 
+        document.getElementById('phoneInput').focus();
+      } else {
+        alert("정답이 틀렸습니다. 다시 계산해주세요.");
+        showCaptcha(); 
+      }
+    }
+
+    function handleFail(msg) {
+      alert(msg);
+      let failCount = parseInt(localStorage.getItem(FAIL_KEY)) || 0;
+      failCount++; 
+      localStorage.setItem(FAIL_KEY, failCount);
+      isCaptchaPassed = false; 
+      checkFailCount(); 
+    }
+  
+    function savePhoneNumber() {
+      let failCount = parseInt(localStorage.getItem(FAIL_KEY)) || 0;
+      if (failCount >= 5 && !isCaptchaPassed) {
+        alert("보안 인증을 먼저 완료해주세요.");
+        showCaptcha(); return;
+      }
+
+      const phone = document.getElementById('phoneInput').value.replace(/-/g, '');
+      if (!/^01[016789]\d{7,8}$/.test(phone)) {
+        handleFail('올바른 전화번호 형식이 아닙니다.'); return;
+      }
+      if (validPhoneNumbers.length === 0) {
+        alert('서버 통신 오류가 있습니다. 잠시 후 시도해주세요.'); return; 
+      }
+      if (!validPhoneNumbers.includes(phone)) {
+        handleFail('출석부에 등록되지 않은 전화번호입니다.'); return;
+      }
+  
+      localStorage.setItem(FAIL_KEY, '0');
+      isCaptchaPassed = false; 
+      localStorage.setItem(PHONE_KEY, phone);
+      alert('등록 완료! 카메라 켜기 버튼을 눌러주세요.');
+      checkSavedPhone();
+    }
+  
+    function resetPhoneNumber() {
+      localStorage.removeItem(PHONE_KEY);
+      checkSavedPhone();
+    }
+  
+    async function initScanner() {
+      const btn = document.getElementById('startCameraBtn');
+      btn.innerText = "로딩 중..."; btn.disabled = true;
+  
+      try {
+        let stream;
+        try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }); } 
+        catch (e) { stream = await navigator.mediaDevices.getUserMedia({ video: true }); }
+        stream.getTracks().forEach(t => t.stop());
+      } catch (err) {
+        alert("카메라 권한을 허용해주세요!"); 
+        btn.innerText = "📷 출석 카메라 켜기"; btn.disabled = false; return;
+      }
+  
+      const html5QrCode = new Html5Qrcode("reader");
+      html5QrCode.start({ facingMode: "environment" }, { fps: 15 }, async (decodedText) => {
+        const phone = localStorage.getItem(PHONE_KEY);
+        html5QrCode.stop();
+        btn.style.display = 'block'; btn.innerText = "서버에서 암호 확인 중...";
+        
+        try {
+          const scannedUrl = new URL(decodedText);
+          const token = scannedUrl.searchParams.get('token');
+          if (!token) throw new Error("토큰 없음");
+          
+          const res = await apiCall({ 
+            action: "markAttendance", 
+            phoneNumber: phone, 
+            qrToken: token 
+          });
+
+          showResult(res.success ? `✅ [${res.studentId}] ${res.name}님 출석 완료 (${res.time})` : res.message, res.success);
+        } catch (e) {
+          showResult("🚫 올바른 출석 QR코드가 아니거나 통신 오류입니다.", false);
+        }
+        btn.innerText = "📷 다시 스캔하기"; btn.disabled = false;
+      }, () => {}).then(() => { btn.style.display = 'none'; });
+    }
+  
+    function showResult(msg, isSuccess) {
+      const div = document.getElementById('result');
+      div.textContent = msg; div.style.display = "block";
+      div.className = isSuccess ? "success" : "error";
+      setTimeout(() => div.style.display = "none", 5000);
+    }
+  </script>
+</body>
+</html>
